@@ -1,0 +1,16 @@
+# Recorder runtime only
+/spinitronkey.txt
+/*.s3cfg
+/.env*
+/*.pid
+/*.json
+/*.mp3
+/*.txt
+/*.schedule.csv
+/garbage/
+/moved_files/
+/nohup.out*
+/HouseKeepingRun.flag
+/.work.*
+/.*.lock
+/.current

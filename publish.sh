@@ -1,31 +1,51 @@
 #!/bin/bash
-#
-for sPFile in *.pid
-do
-	sPID=$(< "${sPFile}")
-	if ps -q "${sPID}" > /dev/null
-	then
-		echo "still capturing $sPID"
-	else
-		echo "move ${sPFile%pid}mp3"
-	fi
+set -euo pipefail
+source ./archive-config.sh
+shopt -s nullglob
+
+publish_one() (
+    marker=$1
+    base=${marker%.pid}
+    [[ $base =~ ^[0-9]{12}\..+ && ! -L $marker ]] || exit 1
+    pid=$(<"$marker")
+    [[ $pid =~ ^[1-9][0-9]*$ ]] || exit 1
+    if [[ -d /proc/$pid ]] || kill -0 "$pid" 2>/dev/null; then exit 0; fi
+    [[ -s $base.mp3 && ! -L $base.mp3 && -s $base.txt && ! -L $base.txt ]] || exit 1
+    [[ ! -L $base.json && ! -L $base.archive.json ]] || exit 1
+
+    # A resumed current show is still being captured. Never publish its partial file.
+    [[ -s .current && $(<.current) != "$base" ]] || exit 0
+    parts=("$base".*.mp3)
+    if (( ${#parts[@]} )); then
+        echo "Split recording held for manual recovery" >&2
+        exit 1
+    fi
+    files=("$base.mp3" "$base.txt")
+    if [[ -s $base.json ]]; then files+=("$base.json"); fi
+    files+=("$base.archive.json")
+    for file in "${files[@]}" "$marker"; do
+        [[ ! -e moved_files/$file && ! -L moved_files/$file ]] || exit 1
+    done
+    tmp=$(mktemp ./.work.XXXXXXXX)
+    trap 'rm -f -- "$tmp"' EXIT
+    ./mkjson.sh "$base.mp3" > "$tmp"
+    mv -- "$tmp" "$base.archive.json"
+
+    # Keep the full local set available for a retry until every upload and ACL succeeds.
+    for file in "${files[@]}"; do
+        "${store[@]}" put "$file" "s3://$WRIR_BUCKET/$file" --acl-private
+    done
+    "${store[@]}" setacl "s3://$WRIR_BUCKET/$base.mp3" --acl-public
+    mv -- "${files[@]}" "$marker" moved_files/
+)
+
+rc=0
+for marker in *.pid; do
+    # Do not place the function itself in an if/|| condition, which disables errexit.
+    set +e
+    ( set -e; publish_one "$marker" )
+    result=$?
+    set -e
+    if (( result != 0 )); then rc=1; fi
 done
-#
-#{"title": "Panoramic / Club Unity",
-#"show": "",
-#"presenter": "",
-#"presenter2": "",
-#"datestamp": "202605161900",
-#"dateunix": "Sat May 16 19:00:00 EDT 2026",
-#"mp3": "https://vault.wrir.org/shows/202605161900.PanoramicClubUnity.mp3",
-#"oga": "https://vault.wrir.org/shows/202605161900.PanoramicClubUnity.ogg",
-#"type": "music",
-#"poster": "https://www.wrir.org/wp-content/uploads/2021/10/artworks-YSWRloCNAQYiywgK-NEPp9g-t500x500-100x100.jpg",
-#"poster2": "https://www.wrir.org/wp-content/uploads/2021/10/artworks-YSWRloCNAQYiywgK-NEPp9g-t500x500-100x100.jpg",
-#"showurl": "https://www.wrir.org/show/panoramic-clubunity/"}
-
-#root@archiver-v2:~/recorder2# cat *Panor*.txt
-#Saturday|1900|PanoramicClubUnity|"Panoramic / Club Unity"|music|tommy-2600|https://www.wrir.org/show/panoramic-clubunity/|https://www.wrir.org/wp-content/uploads/2021/10/artworks-YSWRloCNAQYiywgK-NEPp9g-t500x500-100x100.jpg|
-#root@archiver-v2:~/recorder2# cat *Panor*.json
-#{"items":[{"id":22438880,"persona_id":165958,"show_id":246160,"start":"2026-05-16T23:00:00+0000","end":"2026-05-17T01:00:00+0000","duration":7200,"timezone":"America/New_York","category":"Music","title":"Club Unity no. 151 w/ TOMMY 2600","description":"<p>Tommy 2600 spinning LIVE for the first time in the new studio tonight !!!</p><p>2 hour mostly vinyl mix of HOUSE, CLUB AND MORE ON CLUB UNITY!!!</p>","since":2022,"url":"https://www.instagram.com/club_unity_online/","hide_dj":0,"image":"https://farm4.staticflickr.com/3880/14571234989_c3487339c4_m.jpg","automation":0,"episode_name":"Club Unity no. 151 w/ TOMMY 2600","episode_description":"<p>Tommy 2600 spinning LIVE for the first time in the new studio tonight !!!</p><p>2 hour mostly vinyl mix of HOUSE, CLUB AND MORE ON CLUB UNITY!!!</p>","spinsCount":"0","_links":{"self":{"href":"https://spinitron.com/api/shows/22438880"},"persona":{"href":"https://spinitron.com/api/personas/165958"},"show":{"href":"https://spinitron.com/api/shows/246160"},"spins":{"href":"https://spinitron.com/api/spins?playlist_id=22438880"}}}],"_links":{"self":{"href":"https://spinitron.com/api/playlists?count=1&page=1&per-page=1"},"first":{"href":"https://spinitron.com/api/playlists?count=1&page=1&per-page=1"},"last":{"href":"https://spinitron.com/api/playlists?count=1&page=25484&per-page=1"},"next":{"href":"https://spinitron.com/api/playlists?count=1&page=2&per-page=1"}},"_meta":{"totalCount":25484,"pageCount":25484,"currentPage":1,"perPage":1}}root@archiver-v2:~/recorder2# 
-
+exit "$rc"
